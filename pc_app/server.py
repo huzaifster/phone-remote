@@ -27,11 +27,13 @@ import capture
 import discovery
 import power
 import security
+import webcam
 
 PORT = 8765
 REFRESH_SECONDS = 2.0
 PAIR_TIMEOUT = 5  # seconds an unknown device has to send its pairing message
 
+phone_camera = webcam.Webcam()  # the phone-as-webcam feature
 devices = security.DeviceStore()
 pairing = security.PairingWindow()
 limiter = security.RateLimiter()
@@ -146,6 +148,16 @@ async def run_session(ws, fp: str, ip: str) -> None:
     loop = asyncio.get_running_loop()
     watch_task = None
 
+    def stop_camera():
+        if phone_camera.owner is ws:
+            phone_camera.stop(ws)
+            print(f"\n[camera] {name} stopped the phone camera")
+            emit("camera", on=False, name=name)
+
+    def ask_phone_for_keyframe():  # called from the video thread
+        if LOOP is not None:
+            asyncio.run_coroutine_threadsafe(ws.send(json.dumps({"type": "camera_keyframe"})), LOOP)
+
     def stop_watching():
         nonlocal watch_task
         if watch_task and not watch_task.done():
@@ -162,6 +174,11 @@ async def run_session(ws, fp: str, ip: str) -> None:
             if not devices.is_paired(fp):  # revoked while connected
                 await ws.close(1008, "Revoked")
                 return
+            if isinstance(raw, (bytes, bytearray)):  # video from the phone's camera
+                phone_camera.feed(ws, bytes(raw))
+                continue
+            if len(raw) > 65536:  # only video is allowed to be large
+                continue
             try:
                 msg = json.loads(raw)
             except (TypeError, json.JSONDecodeError):
@@ -196,6 +213,36 @@ async def run_session(ws, fp: str, ip: str) -> None:
             elif kind == "power_cancel":
                 print(f"\n[power] {name} cancelled the pending power action")
                 await power_mgr.cancel()
+            elif kind == "camera_start":
+                try:
+                    width, height, fps = int(msg.get("width")), int(msg.get("height")), int(msg.get("fps"))
+                    if not (160 <= width <= 1920 and 120 <= height <= 1080 and 5 <= fps <= 60):
+                        raise ValueError
+                    rotation = 180 if int(msg.get("rotation", 0)) == 180 else 0
+                    mirror = msg.get("mirror") is True
+                except (TypeError, ValueError):
+                    await ws.send(json.dumps({"type": "camera_error",
+                                              "message": "The phone sent an invalid camera setting."}))
+                    continue
+                try:
+                    await loop.run_in_executor(
+                        None, lambda: phone_camera.start(
+                            ws, width, height, fps, ask_phone_for_keyframe, rotation, mirror))
+                except webcam.WebcamError as e:
+                    await ws.send(json.dumps({"type": "camera_error", "message": str(e)}))
+                else:
+                    print(f"\n[camera] {name} started the phone camera ({width}x{height} @ {fps} fps)")
+                    emit("camera", on=True, name=name)
+                    await ws.send(json.dumps({"type": "camera_ready"}))
+            elif kind == "camera_rotation":
+                try:
+                    phone_camera.set_rotation(ws, int(msg.get("degrees", 0)))
+                except (TypeError, ValueError):
+                    pass
+            elif kind == "camera_mirror":
+                phone_camera.set_mirror(ws, msg.get("on") is True)
+            elif kind == "camera_stop":
+                stop_camera()
             elif kind == "auto_shutdown":
                 try:
                     auto_shutdown.configure(msg.get("enabled") is True, int(msg.get("quiet_minutes", 3)))
@@ -205,6 +252,7 @@ async def run_session(ws, fp: str, ip: str) -> None:
                 await broadcast(auto_shutdown.status_message())
     finally:
         stop_watching()
+        stop_camera()
         sockets.discard(ws)
         print(f"\n[disconnected] {name}")
         if not sockets:  # that phone has no connections left
@@ -215,7 +263,10 @@ async def run_session(ws, fp: str, ip: str) -> None:
 async def handle_pairing(ws, ip: str) -> None:
     """An unknown device gets ONE chance to send a valid one-time token."""
     try:
-        msg = json.loads(await asyncio.wait_for(ws.recv(), PAIR_TIMEOUT))
+        first = await asyncio.wait_for(ws.recv(), PAIR_TIMEOUT)
+        if len(first) > 4096:  # a pairing message is tiny
+            raise ValueError("too large")
+        msg = json.loads(first)
     except Exception:
         limiter.fail(ip)
         await ws.close(1008, "Not paired")
@@ -325,7 +376,8 @@ async def serve_forever() -> None:
     LOOP = asyncio.get_running_loop()
     watcher_task = asyncio.create_task(auto_shutdown.run())  # noqa: F841 (keep a reference)
     discovery_task = asyncio.create_task(run_discovery())  # noqa: F841
-    async with serve(handler, "0.0.0.0", PORT, ssl=security.make_ssl_context(), max_size=64 * 1024):
+    async with serve(handler, "0.0.0.0", PORT, ssl=security.make_ssl_context(), max_size=1024 * 1024,
+                      compression=None):  # video is already compressed; deflate only adds delay
         print(f"Secure agent listening on {HOST_IP}:{PORT}")
         print(f"PC fingerprint: {security.server_fingerprint()[:16]}...\n")
         await asyncio.Future()

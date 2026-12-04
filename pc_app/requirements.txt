@@ -7,3 +7,6 @@ cryptography
 qrcode
 pystray
 zeroconf
+numpy
+av
+pyvirtualcam

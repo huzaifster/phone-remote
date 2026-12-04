@@ -1,5 +1,5 @@
 // Phone Remote: secure pairing, live view, power controls, auto-discovery,
-// background notifications and app lock.
+// background notifications, app lock and phone-as-webcam.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -10,6 +10,7 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 
 import 'app_lock.dart';
 import 'background_watch.dart';
+import 'camera_screen.dart';
 import 'secure_connection.dart';
 
 void main() => runApp(const RemoteViewApp());
@@ -399,6 +400,14 @@ class _WindowListScreenState extends State<WindowListScreen> {
         title: const Text('Your PC'),
         actions: [
           IconButton(onPressed: _refresh, icon: const Icon(Icons.refresh)),
+          IconButton(
+            tooltip: 'Use phone as webcam',
+            icon: const Icon(Icons.videocam),
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => CameraScreen(conn: widget.conn)),
+            ),
+          ),
           IconButton(
             icon: const Icon(Icons.power_settings_new),
             onPressed: () => Navigator.push(

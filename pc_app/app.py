@@ -100,6 +100,7 @@ class TrayApp:
         self.root.withdraw()  # no main window, only the tray icon
         self.ui_queue: queue.Queue = queue.Queue()  # actions from other threads -> UI thread
         self.connected: dict[str, str] = {}  # fingerprint -> phone name
+        self.camera_name = None  # name of the phone whose camera is in use
         self.pair_win = None
         self.dev_win = None
         server.on_event = self.on_server_event
@@ -123,9 +124,12 @@ class TrayApp:
         )
 
     def status_text(self) -> str:
+        text = "No phone connected"
         if self.connected:
-            return "Connected: " + ", ".join(self.connected.values())
-        return "No phone connected"
+            text = "Connected: " + ", ".join(self.connected.values())
+        if self.camera_name:
+            text += f" (camera on: {self.camera_name})"
+        return text
 
     def refresh_tray(self) -> None:
         self.icon.icon = make_icon(bool(self.connected))
@@ -150,6 +154,11 @@ class TrayApp:
         elif kind == "disconnected":
             self.connected.pop(data["fp"], None)
             self.refresh_tray()
+        elif kind == "camera":
+            self.camera_name = data["name"] if data["on"] else None
+            self.refresh_tray()
+            self.notify(f"{data['name']} is using its camera as a webcam on this PC."
+                        if data["on"] else "The phone camera was turned off.")
         elif kind == "paired":
             self.close_pair()
             self.notify(f"Paired with {data['name']}.")
